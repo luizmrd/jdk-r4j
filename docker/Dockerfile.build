@@ -84,11 +84,20 @@ COPY . /src
 
 RUN set -euo pipefail; \
     jobs_val="${JOBS:-$(nproc)}"; \
+    extra_cfg=(); \
+    if uname -r | grep -qi microsoft; then \
+      triplet="$(uname -m)-unknown-linux-gnu"; \
+      extra_cfg+=("--build=${triplet}" "--openjdk-target=${triplet}"); \
+    fi; \
+    if [ -n "${EXTRA_CONFIGURE_ARGS}" ]; then \
+      read -r -a user_cfg <<< "${EXTRA_CONFIGURE_ARGS}"; \
+      extra_cfg+=("${user_cfg[@]}"); \
+    fi; \
     cfg_cmd=(bash configure \
       --with-boot-jdk=/opt/bootjdk \
       --with-conf-name=v0 \
       --with-version-opt="r4j-v0-${GIT_COMMIT}" \
-      ${EXTRA_CONFIGURE_ARGS}); \
+      ${extra_cfg[@]+"${extra_cfg[@]}"}); \
     printf 'Running: %s\n' "${cfg_cmd[*]}"; \
     "${cfg_cmd[@]}"; \
     /usr/bin/time -p -o /tmp/build-time-v0.txt \
@@ -124,6 +133,15 @@ COPY . /src
 
 RUN set -euo pipefail; \
     jobs_val="${JOBS:-$(nproc)}"; \
+    extra_cfg=(); \
+    if uname -r | grep -qi microsoft; then \
+      triplet="$(uname -m)-unknown-linux-gnu"; \
+      extra_cfg+=("--build=${triplet}" "--openjdk-target=${triplet}"); \
+    fi; \
+    if [ -n "${EXTRA_CONFIGURE_ARGS}" ]; then \
+      read -r -a user_cfg <<< "${EXTRA_CONFIGURE_ARGS}"; \
+      extra_cfg+=("${user_cfg[@]}"); \
+    fi; \
     cfg_cmd=(bash configure \
       --with-boot-jdk=/opt/bootjdk \
       --with-conf-name=v2 \
@@ -136,7 +154,7 @@ RUN set -euo pipefail; \
       --with-zlib=system \
       --disable-cds-archive-nocoh \
       --disable-cds-archive-nocoops \
-      ${EXTRA_CONFIGURE_ARGS}); \
+      ${extra_cfg[@]+"${extra_cfg[@]}"}); \
     printf 'Running: %s\n' "${cfg_cmd[*]}"; \
     "${cfg_cmd[@]}"; \
     /usr/bin/time -p -o /tmp/build-time-v2.txt \
