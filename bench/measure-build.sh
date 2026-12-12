@@ -60,14 +60,19 @@ for run in $(seq 1 "${RUNS}"); do
       mem_mb="$(free -m | awk "/^Mem:/{print \$2}")"
 
       extra_args=()
+      if uname -r | grep -qi microsoft; then
+        triplet="$(uname -m)-unknown-linux-gnu"
+        extra_args+=("--build=${triplet}" "--openjdk-target=${triplet}")
+      fi
       if [ -n "${EXTRA_CONF_FLAGS}" ]; then
-        read -r -a extra_args <<< "${EXTRA_CONF_FLAGS}"
+        read -r -a user_args <<< "${EXTRA_CONF_FLAGS}"
+        extra_args+=("${user_args[@]}")
       fi
       if [ -n "${EXTRA_LDFLAGS}" ]; then
         extra_args+=("--with-extra-ldflags=${EXTRA_LDFLAGS}")
       fi
 
-      bash configure --with-boot-jdk=/opt/bootjdk --with-conf-name=bench "${extra_args[@]}"
+      bash configure --with-boot-jdk=/opt/bootjdk --with-conf-name=bench ${extra_args[@]+"${extra_args[@]}"}
       /usr/bin/time -p -o /tmp/clean.time make CONF=bench JOBS="${jobs_val}" images
 
       # Incremental HotSpot C++ edit inside container copy only
