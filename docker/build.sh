@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+export MSYS_NO_PATHCONV=1
 
 # Build helper for jdk-r4j Docker images (V0, V1, V2, V3) and optional artifact export.
 # Usage:
@@ -9,10 +10,11 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
+cd "${REPO_ROOT}"
 
 VARIANT="${1:-v0}"
 EXPORT_FLAG="${2:-}"
-DOCKERFILE="${REPO_ROOT}/docker/Dockerfile.build"
+DOCKERFILE="docker/Dockerfile.build"
 GIT_COMMIT="$(git -C "${REPO_ROOT}" rev-parse --short=12 HEAD 2>/dev/null || echo unknown)"
 JOBS="${JOBS:-}"
 EXTRA_CONFIGURE_ARGS="${EXTRA_CONFIGURE_ARGS:-}"
@@ -32,7 +34,7 @@ build_target() {
     --build-arg "EXTRA_CONFIGURE_ARGS=${EXTRA_CONFIGURE_ARGS}" \
     --build-arg "V1_JAVA_TOOL_OPTIONS=${V1_JAVA_TOOL_OPTIONS}" \
     -t "${tag}" \
-    "${REPO_ROOT}"
+    .
 
   echo "==> Image size for ${tag}:"
   docker image inspect "${tag}" --format '  Size: {{.Size}} bytes'
@@ -52,7 +54,7 @@ export_target() {
     --build-arg "JOBS=${JOBS}" \
     --build-arg "EXTRA_CONFIGURE_ARGS=${EXTRA_CONFIGURE_ARGS}" \
     --output "type=local,dest=${dest}" \
-    "${REPO_ROOT}"
+    .
 }
 
 case "${VARIANT}" in

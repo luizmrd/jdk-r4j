@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+export MSYS_NO_PATHCONV=1
 
 # Phase 0 live verification against jdk-r4j:v0.
 # Runs GC selection checks across all 4 container profiles + NMT reserved vs committed breakdown.
