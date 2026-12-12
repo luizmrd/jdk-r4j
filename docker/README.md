@@ -16,7 +16,8 @@ All images are compiled directly from this OpenJDK 29-ea repository using BuildK
 |---|---|---|
 | **V0** | `runtime-v0` (`jdk-r4j:v0`) | Baseline: default `configure`, full JDK image. |
 | **V1** | `runtime-v1` (`jdk-r4j:v1`) | V0 + JVM flags only (`V1_JAVA_TOOL_OPTIONS`) for Phase 3 isolation. |
-| **V2** | `runtime-v2` (`jdk-r4j:v2`) | Stripped headless build + `jlink` custom runtime (`--strip-debug --no-header-files --no-man-pages --compress=zip-6`) + `strip --strip-unneeded` + `java -Xshare:dump` (CDS). |
+| **V2** | `runtime-v2` (`jdk-r4j:v2`) | Stripped headless build + `jlink` custom runtime (`--strip-debug --no-header-files --no-man-pages --compress=zip-6`, including `jdk.jcmd` and `jdk.attach` for live NMT/diagnostics) + `strip --strip-unneeded` + `java -Xshare:dump` (CDS). |
+| **V2-slim** | `runtime-v2` (override `JLINK_MODULES` without `jdk.jcmd,jdk.attach`) | Pure runtime footprint comparison variant without live `jcmd`/`attach` diagnostic modules (must be included in the final image-size comparison). |
 | **V3** | `runtime-v3` (`jdk-r4j:v3`) | V2 + `jvm-tuner` static Rust launcher (Phase 4). |
 
 ## V2 `configure` & Removed JVM Features Justification
@@ -45,7 +46,7 @@ V2 configures the JDK with:
 | `-zgc` | Avoids ZGC barriers/runtime code in `libjvm.so` | `-XX:+UseZGC` cannot be selected. |
 | `opt-size` | Optimizes `libjvm.so` for smaller binary size (`-Os`) | Potential minor throughput trade-off on hot VM C++ paths compared to `-O3`; must be measured against V0. |
 
-**Retained features in V2**: `serialgc`, `g1gc`, `cds`, `compiler1`, `compiler2`, `management`, `services` (keeps `jcmd`, NMT, `GC.heap_info`, and `java.lang.management`).
+**Retained features in V2**: `serialgc`, `g1gc`, `cds`, `compiler1`, `compiler2`, `management`, `services` (keeps `jcmd`, NMT, `GC.heap_info`, and `java.lang.management`). By default, `JLINK_MODULES` also includes `jdk.jcmd` and `jdk.attach` so live `jcmd <pid> VM.native_memory` can run inside `V2` containers; for the final image-size comparison, also build **`V2-slim`** by omitting `jdk.jcmd,jdk.attach` from `JLINK_MODULES`.
 
 ## Quick Commands
 
