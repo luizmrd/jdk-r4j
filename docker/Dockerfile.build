@@ -117,7 +117,7 @@ FROM builder-base AS build-v2
 ARG GIT_COMMIT=unknown
 ARG JOBS=""
 ARG EXTRA_CONFIGURE_ARGS=""
-ARG JLINK_MODULES="java.base,java.logging,java.management,java.net.http,java.naming,java.xml,jdk.httpserver,jdk.management,jdk.crypto.ec,jdk.zipfs"
+ARG JLINK_MODULES="java.base,java.logging,java.management,java.net.http,java.naming,java.xml,jdk.httpserver,jdk.management,jdk.crypto.ec,jdk.zipfs,jdk.jcmd,jdk.attach"
 
 WORKDIR /src
 COPY . /src
