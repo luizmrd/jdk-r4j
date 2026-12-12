@@ -1,0 +1,238 @@
+# syntax=docker/dockerfile:1.7
+# Multi-stage Dockerfile to compile OpenJDK 29-ea (jdk-r4j) and produce runtime variants V0-V3.
+# BuildKit required: DOCKER_BUILDKIT=1 docker build -f docker/Dockerfile.build --target runtime-v0 -t jdk-r4j:v0 .
+
+ARG GCC_MAJOR=14
+ARG BOOT_JDK_URL_AMD64=https://download.java.net/java/GA/jdk27/55ce5470a6294008af0057ff4626d0e5/35/GPL/openjdk-27_linux-x64_bin.tar.gz
+ARG BOOT_JDK_SHA256_AMD64=95fc37eb3a18a27a26d5904c2d89d52bace8dafa9a078ca27f4747fbc4bf070b
+ARG BOOT_JDK_URL_ARM64=https://download.java.net/java/GA/jdk27/55ce5470a6294008af0057ff4626d0e5/35/GPL/openjdk-27_linux-aarch64_bin.tar.gz
+ARG BOOT_JDK_SHA256_ARM64=da4e9dde1fff90204739e969187bab4751bd59a2a1c479672e1a1810f7dd23ea
+
+# ==============================================================================
+# Stage 1: builder-base (Ubuntu 24.04 + GCC + OpenJDK build deps + BootJDK 27)
+# ==============================================================================
+FROM ubuntu:24.04 AS builder-base
+
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+
+ARG DEBIAN_FRONTEND=noninteractive
+ARG GCC_MAJOR
+ARG TARGETARCH
+ARG BOOT_JDK_URL_AMD64
+ARG BOOT_JDK_SHA256_AMD64
+ARG BOOT_JDK_URL_ARM64
+ARG BOOT_JDK_SHA256_ARM64
+
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    apt-get update && apt-get install -y --no-install-recommends \
+      autoconf \
+      binutils \
+      ca-certificates \
+      curl \
+      file \
+      g++-${GCC_MAJOR} \
+      gcc-${GCC_MAJOR} \
+      libasound2-dev \
+      libcups2-dev \
+      libfontconfig1-dev \
+      libfreetype-dev \
+      libx11-dev \
+      libxext-dev \
+      libxrandr-dev \
+      libxrender-dev \
+      libxt-dev \
+      libxtst-dev \
+      make \
+      pkg-config \
+      time \
+      unzip \
+      zip \
+      zlib1g-dev \
+    && update-alternatives --install /usr/bin/gcc gcc /usr/bin/gcc-${GCC_MAJOR} 100 \
+       --slave /usr/bin/g++ g++ /usr/bin/g++-${GCC_MAJOR} \
+    && rm -rf /var/lib/apt/lists/*
+
+# Download and verify BootJDK 27 (URLs and SHA-256 from make/conf/github-actions.conf)
+RUN arch="${TARGETARCH:-amd64}"; \
+    case "${arch}" in \
+      amd64) url="${BOOT_JDK_URL_AMD64}"; sha="${BOOT_JDK_SHA256_AMD64}" ;; \
+      arm64) url="${BOOT_JDK_URL_ARM64}"; sha="${BOOT_JDK_SHA256_ARM64}" ;; \
+      *) echo "Unsupported TARGETARCH: ${arch}" >&2; exit 1 ;; \
+    esac; \
+    mkdir -p /opt/bootjdk /tmp/bootjdk; \
+    curl -fsSL -o /tmp/bootjdk.tar.gz "${url}"; \
+    echo "${sha}  /tmp/bootjdk.tar.gz" | sha256sum -c -; \
+    tar -xzf /tmp/bootjdk.tar.gz -C /tmp/bootjdk --strip-components=1; \
+    mv /tmp/bootjdk/* /opt/bootjdk/; \
+    rm -rf /tmp/bootjdk /tmp/bootjdk.tar.gz; \
+    /opt/bootjdk/bin/java -version
+
+ENV JAVA_HOME=/opt/bootjdk
+ENV PATH="/opt/bootjdk/bin:${PATH}"
+
+# ==============================================================================
+# Stage 2: build-v0 (Baseline: default configure, full JDK image)
+# ==============================================================================
+FROM builder-base AS build-v0
+
+ARG GIT_COMMIT=unknown
+ARG JOBS=""
+ARG EXTRA_CONFIGURE_ARGS=""
+
+WORKDIR /src
+COPY . /src
+
+RUN set -euo pipefail; \
+    jobs_val="${JOBS:-$(nproc)}"; \
+    cfg_cmd=(bash configure \
+      --with-boot-jdk=/opt/bootjdk \
+      --with-conf-name=v0 \
+      --with-version-opt="r4j-v0-${GIT_COMMIT}" \
+      ${EXTRA_CONFIGURE_ARGS}); \
+    printf 'Running: %s\n' "${cfg_cmd[*]}"; \
+    "${cfg_cmd[@]}"; \
+    /usr/bin/time -p -o /tmp/build-time-v0.txt \
+      make CONF=v0 JOBS="${jobs_val}" images; \
+    mkdir -p /out/jdk; \
+    cp -a /src/build/v0/images/jdk/. /out/jdk/; \
+    { \
+      echo "VARIANT=v0"; \
+      echo "GIT_COMMIT=${GIT_COMMIT}"; \
+      echo "CONFIGURE_CMD=${cfg_cmd[*]}"; \
+      echo "JOBS=${jobs_val}"; \
+      echo "NPROC=$(nproc)"; \
+      echo "MEM_MB=$(free -m | awk '/^Mem:/{print $2}')"; \
+      echo "GCC_VERSION=$(gcc --version | head -n1)"; \
+      echo "LD_VERSION=$(ld --version | head -n1)"; \
+      echo "BOOT_JDK=$(/opt/bootjdk/bin/java -version 2>&1 | tr '\n' ' ')"; \
+      cat /tmp/build-time-v0.txt; \
+    } > /out/build-meta-v0.txt; \
+    chmod -R a+rX /out
+
+# ==============================================================================
+# Stage 3: build-v2 (Stripped headless + linkable runtime + jlink + CDS)
+# ==============================================================================
+FROM builder-base AS build-v2
+
+ARG GIT_COMMIT=unknown
+ARG JOBS=""
+ARG EXTRA_CONFIGURE_ARGS=""
+ARG JLINK_MODULES="java.base,java.logging,java.management,java.net.http,java.naming,java.xml,jdk.httpserver,jdk.management,jdk.crypto.ec,jdk.zipfs"
+
+WORKDIR /src
+COPY . /src
+
+RUN set -euo pipefail; \
+    jobs_val="${JOBS:-$(nproc)}"; \
+    cfg_cmd=(bash configure \
+      --with-boot-jdk=/opt/bootjdk \
+      --with-conf-name=v2 \
+      --with-version-opt="r4j-v2-${GIT_COMMIT}" \
+      --enable-headless-only \
+      --enable-linkable-runtime \
+      --with-jvm-variants=server \
+      --with-jvm-features=-dtrace,-epsilongc,-jfr,-jni-check,-jvmti,-parallelgc,-shenandoahgc,-vm-structs,-zgc,opt-size \
+      --with-native-debug-symbols=none \
+      --with-zlib=system \
+      --disable-cds-archive-nocoh \
+      --disable-cds-archive-nocoops \
+      ${EXTRA_CONFIGURE_ARGS}); \
+    printf 'Running: %s\n' "${cfg_cmd[*]}"; \
+    "${cfg_cmd[@]}"; \
+    /usr/bin/time -p -o /tmp/build-time-v2.txt \
+      make CONF=v2 JOBS="${jobs_val}" images; \
+    mkdir -p /out; \
+    /src/build/v2/images/jdk/bin/jlink \
+      --add-modules "${JLINK_MODULES}" \
+      --strip-debug \
+      --no-header-files \
+      --no-man-pages \
+      --compress=zip-6 \
+      --output /out/jre; \
+    find /out/jre -type f -name '*.so*' -exec strip --strip-unneeded {} + || true; \
+    /out/jre/bin/java -Xshare:dump; \
+    { \
+      echo "VARIANT=v2"; \
+      echo "GIT_COMMIT=${GIT_COMMIT}"; \
+      echo "CONFIGURE_CMD=${cfg_cmd[*]}"; \
+      echo "JLINK_MODULES=${JLINK_MODULES}"; \
+      echo "JOBS=${jobs_val}"; \
+      echo "NPROC=$(nproc)"; \
+      echo "MEM_MB=$(free -m | awk '/^Mem:/{print $2}')"; \
+      echo "GCC_VERSION=$(gcc --version | head -n1)"; \
+      echo "LD_VERSION=$(ld --version | head -n1)"; \
+      echo "BOOT_JDK=$(/opt/bootjdk/bin/java -version 2>&1 | tr '\n' ' ')"; \
+      cat /tmp/build-time-v2.txt; \
+    } > /out/build-meta-v2.txt; \
+    chmod -R a+rX /out
+
+# ==============================================================================
+# Stage 4: runtime-base (Minimal glibc runtime + non-root user)
+# ==============================================================================
+FROM ubuntu:24.04 AS runtime-base
+
+ARG DEBIAN_FRONTEND=noninteractive
+
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    apt-get update && apt-get install -y --no-install-recommends \
+      ca-certificates \
+      procps \
+      zlib1g \
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd -g 10001 javauser \
+    && useradd -u 10001 -g 10001 -m -s /usr/sbin/nologin javauser \
+    && mkdir -p /app \
+    && chown -R 10001:10001 /app
+
+WORKDIR /app
+
+# ==============================================================================
+# Runtime V0: Baseline full JDK image
+# ==============================================================================
+FROM runtime-base AS runtime-v0
+
+COPY --from=build-v0 /out/jdk /opt/jdk
+COPY --from=build-v0 /out/build-meta-v0.txt /opt/jdk/BUILD_META.txt
+
+ENV JAVA_HOME=/opt/jdk
+ENV PATH="/opt/jdk/bin:${PATH}"
+
+USER 10001:10001
+
+# ==============================================================================
+# Runtime V1: V0 + JVM flags only (tuned in Phase 3 without recompiling JDK)
+# ==============================================================================
+FROM runtime-v0 AS runtime-v1
+
+ARG V1_JAVA_TOOL_OPTIONS=""
+ENV JAVA_TOOL_OPTIONS="${V1_JAVA_TOOL_OPTIONS}"
+
+# ==============================================================================
+# Runtime V2: Stripped headless jlink runtime + CDS
+# ==============================================================================
+FROM runtime-base AS runtime-v2
+
+COPY --from=build-v2 /out/jre /opt/jdk
+COPY --from=build-v2 /out/build-meta-v2.txt /opt/jdk/BUILD_META.txt
+
+ENV JAVA_HOME=/opt/jdk
+ENV PATH="/opt/jdk/bin:${PATH}"
+
+USER 10001:10001
+
+# ==============================================================================
+# Runtime V3: V2 + jvm-tuner (placeholder ready for Phase 4 Rust launcher)
+# ==============================================================================
+FROM runtime-v2 AS runtime-v3
+# Phase 4 will add:
+#   COPY --from=tuner-builder /out/jvm-tuner /usr/local/bin/jvm-tuner
+#   ENTRYPOINT ["/usr/local/bin/jvm-tuner"]
+
+# ==============================================================================
+# Artifact export stages (use with: docker build --target export-v0 -o ./build-artifacts/v0)
+# ==============================================================================
+FROM scratch AS export-v0
+COPY --from=build-v0 /out /
+
+FROM scratch AS export-v2
+COPY --from=build-v2 /out /
