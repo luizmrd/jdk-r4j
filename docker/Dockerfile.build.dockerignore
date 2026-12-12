@@ -1,0 +1,22 @@
+# BuildKit context ignore file for docker/Dockerfile.build
+# Keep repo root clean without modifying .gitignore or adding root .dockerignore.
+
+.git
+.github
+.jcheck
+.idea
+.vscode
+nbproject
+build
+build-artifacts
+dist
+doc
+test
+bench
+experiments
+tools
+*.md
+*.html
+.DS_Store
+compile_commands.json
+.cache
