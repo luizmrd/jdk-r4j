@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+export MSYS_NO_PATHCONV=1
 
 # Measures clean and incremental OpenJDK build timings inside Docker (builder-base).
 # Never modifies host src/ or make/ files; incremental touch happens only inside container copy.
@@ -19,14 +20,23 @@ BUILDER_IMAGE="${BUILDER_IMAGE:-jdk-r4j:builder}"
 LABEL="${LABEL:-baseline}"
 OUT_DIR="${OUT_DIR:-${REPO_ROOT}/experiments/results/build-${LABEL}}"
 
+to_host_path() {
+  if command -v cygpath >/dev/null 2>&1; then
+    cygpath -m "$1"
+  else
+    printf '%s\n' "$1"
+  fi
+}
+
 mkdir -p "${OUT_DIR}"
+HOST_REPO_ROOT="$(to_host_path "${REPO_ROOT}")"
 
 echo "==> Ensuring builder image ${BUILDER_IMAGE} is built"
 DOCKER_BUILDKIT=1 docker build \
   -f "${REPO_ROOT}/docker/Dockerfile.build" \
   --target builder-base \
   -t "${BUILDER_IMAGE}" \
-  "${REPO_ROOT}"
+  "${HOST_REPO_ROOT}"
 
 RAW_CSV="${OUT_DIR}/build_timings.csv"
 echo "label,run,phase,real_s,user_s,sys_s,nproc,mem_mb,libjvm_bytes" > "${RAW_CSV}"
@@ -39,7 +49,7 @@ for run in $(seq 1 "${RUNS}"); do
     -e JOBS="${JOBS}" \
     -e EXTRA_CONF_FLAGS="${EXTRA_CONF_FLAGS}" \
     -e EXTRA_LDFLAGS="${EXTRA_LDFLAGS}" \
-    -v "${REPO_ROOT}:/host-src:ro" \
+    -v "${HOST_REPO_ROOT}:/host-src:ro" \
     "${BUILDER_IMAGE}" \
     bash -ceu '
       mkdir -p /work

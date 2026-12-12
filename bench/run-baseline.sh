@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+export MSYS_NO_PATHCONV=1
 
 # Reproducible benchmark runner for jdk-r4j container variants (V0-V3).
 # Runs W1-W4 across 4 container profiles x N runs (default 5), recording:
@@ -26,16 +27,35 @@ EXTRA_JVM_FLAGS="${EXTRA_JVM_FLAGS:-}"
 PROFILES=("256m:1" "512m:1" "512m:2" "1g:2")
 WORKLOADS=("W1" "W2" "W3" "W4")
 
+to_host_path() {
+  if command -v cygpath >/dev/null 2>&1; then
+    cygpath -m "$1"
+  else
+    printf '%s\n' "$1"
+  fi
+}
+
 mkdir -p "${OUT_DIR}/logs"
 CLASSES_DIR="$(mktemp -d)"
 trap 'rm -rf "${CLASSES_DIR}"' EXIT
 
+HOST_SRC_DIR="$(to_host_path "${REPO_ROOT}/bench/src")"
+HOST_CLASSES_DIR="$(to_host_path "${CLASSES_DIR}")"
+
 echo "==> Compiling bench/src/*.java using ${COMPILER_IMAGE}"
-docker run --rm --user "$(id -u):$(id -g)" \
-  -v "${REPO_ROOT}/bench/src:/src:ro" \
-  -v "${CLASSES_DIR}:/out" \
+compile_user_args=()
+case "$(uname -s)" in
+  MINGW*|MSYS*|CYGWIN*) ;;
+  *) compile_user_args=(--user "$(id -u):$(id -g)") ;;
+esac
+docker run --rm --user 0:0 \
+  -v "${HOST_SRC_DIR}:/src:ro" \
+  -v "${HOST_CLASSES_DIR}:/out" \
   "${COMPILER_IMAGE}" \
-  javac -d /out /src/W1Idle.java /src/W2HttpServer.java /src/W3ThreadsAndClasses.java /src/W4Compression.java /src/HttpLoadDriver.java
+  sh -ceu 'javac -d /out /src/W1Idle.java /src/W2HttpServer.java /src/W3ThreadsAndClasses.java /src/W4Compression.java /src/HttpLoadDriver.java && chmod -R a+rX /out'
+if [[ "${#compile_user_args[@]}" -gt 0 ]]; then
+  chown -R "$(id -u):$(id -g)" "${CLASSES_DIR}" 2>/dev/null || true
+fi
 
 IMAGE_SIZE_BYTES="$(docker image inspect "${IMAGE_TAG}" --format '{{.Size}}')"
 RAW_CSV="${OUT_DIR}/raw_runs.csv"
@@ -91,7 +111,7 @@ wait_for_ready() {
   local cname="$1" timeout_s="${2:-30}"
   local elapsed=0
   while (( elapsed < timeout_s * 10 )); do
-    if docker logs "${cname}" 2>&1 | grep -q "READY_MS="; then
+    if grep -q "READY_MS=" < <(docker logs "${cname}" 2>&1); then
       return 0
     fi
     sleep 0.1
@@ -129,7 +149,11 @@ for profile in "${PROFILES[@]}"; do
     for run in $(seq 1 "${RUNS}"); do
       cname="jdkr4j-bench-${workload}-${mem}-${cpus}c-r${run}-$$"
       prefix="${OUT_DIR}/logs/${workload}_${mem}_${cpus}c_r${run}"
-      nmt_flags="-XX:NativeMemoryTracking=summary -XX:+UnlockDiagnosticVMOptions -XX:+PrintNMTStatistics -Xlog:gc*:file=/tmp/gc.log:time,uptime,level,tags"
+      nmt_flags=(-XX:NativeMemoryTracking=summary -XX:+UnlockDiagnosticVMOptions -XX:+PrintNMTStatistics "-Xlog:gc*:file=/tmp/gc.log:time,uptime,level,tags")
+      extra_flags=()
+      if [[ -n "${EXTRA_JVM_FLAGS}" ]]; then
+        read -r -a extra_flags <<< "${EXTRA_JVM_FLAGS}"
+      fi
 
       echo "==> [${IMAGE_TAG}] profile=${mem}/${cpus}c workload=${workload} run=${run}/${RUNS}"
 
@@ -139,9 +163,9 @@ for profile in "${PROFILES[@]}"; do
         W1)
           docker run -d --name "${cname}" --cpus="${cpus}" --memory="${mem}" \
             -e BENCH_DURATION_SEC=12 \
-            -v "${CLASSES_DIR}:/bench:ro" \
+            -v "${HOST_CLASSES_DIR}:/bench:ro" \
             "${IMAGE_TAG}" \
-            java ${nmt_flags} ${EXTRA_JVM_FLAGS} -cp /bench W1Idle >/dev/null
+            java "${nmt_flags[@]}" ${extra_flags[@]+"${extra_flags[@]}"} -cp /bench W1Idle >/dev/null
           wait_for_ready "${cname}" 30 || true
           sleep 3
           collect_proc_and_nmt "${cname}" "${prefix}"
@@ -150,14 +174,14 @@ for profile in "${PROFILES[@]}"; do
         W2)
           docker run -d --name "${cname}" --cpus="${cpus}" --memory="${mem}" \
             -e BENCH_PORT=8080 -e BENCH_THREADS=16 -e BENCH_CACHE_ENTRIES=256 \
-            -v "${CLASSES_DIR}:/bench:ro" \
+            -v "${HOST_CLASSES_DIR}:/bench:ro" \
             "${IMAGE_TAG}" \
-            java ${nmt_flags} ${EXTRA_JVM_FLAGS} -cp /bench W2HttpServer >/dev/null
+            java "${nmt_flags[@]}" ${extra_flags[@]+"${extra_flags[@]}"} -cp /bench W2HttpServer >/dev/null
           wait_for_ready "${cname}" 30 || true
 
           # Run HTTP load against container network namespace using HttpLoadDriver
           load_out="$(docker run --rm --network="container:${cname}" \
-            -v "${CLASSES_DIR}:/bench:ro" \
+            -v "${HOST_CLASSES_DIR}:/bench:ro" \
             "${COMPILER_IMAGE}" \
             java -cp /bench HttpLoadDriver "http://127.0.0.1:8080/work?kb=32" 8 10 2>&1 || true)"
           echo "${load_out}" > "${prefix}.load"
@@ -170,7 +194,7 @@ for profile in "${PROFILES[@]}"; do
 
           # Clear cache and wait 30s cooldown to observe OS memory return
           docker run --rm --network="container:${cname}" \
-            -v "${CLASSES_DIR}:/bench:ro" \
+            -v "${HOST_CLASSES_DIR}:/bench:ro" \
             "${COMPILER_IMAGE}" \
             java -cp /bench HttpLoadDriver "http://127.0.0.1:8080/clear" 1 0 >/dev/null 2>&1 || true
           sleep 30
@@ -182,9 +206,9 @@ for profile in "${PROFILES[@]}"; do
         W3)
           docker run -d --name "${cname}" --cpus="${cpus}" --memory="${mem}" \
             -e BENCH_CLASSES=500 -e BENCH_LOADERS=10 -e BENCH_THREADS=128 -e BENCH_STACK_DEPTH=32 -e BENCH_HOLD_SEC=10 \
-            -v "${CLASSES_DIR}:/bench:ro" \
+            -v "${HOST_CLASSES_DIR}:/bench:ro" \
             "${IMAGE_TAG}" \
-            java ${nmt_flags} ${EXTRA_JVM_FLAGS} -cp /bench W3ThreadsAndClasses >/dev/null
+            java "${nmt_flags[@]}" ${extra_flags[@]+"${extra_flags[@]}"} -cp /bench W3ThreadsAndClasses >/dev/null
           wait_for_ready "${cname}" 30 || true
           sleep 2
           collect_proc_and_nmt "${cname}" "${prefix}"
@@ -193,9 +217,9 @@ for profile in "${PROFILES[@]}"; do
         W4)
           docker run -d --name "${cname}" --cpus="${cpus}" --memory="${mem}" \
             -e BENCH_ITERS=3 -e BENCH_WARMUP=1 -e BENCH_MAX_KB=1024 \
-            -v "${CLASSES_DIR}:/bench:ro" \
+            -v "${HOST_CLASSES_DIR}:/bench:ro" \
             "${IMAGE_TAG}" \
-            java ${nmt_flags} ${EXTRA_JVM_FLAGS} -cp /bench W4Compression >/dev/null
+            java "${nmt_flags[@]}" ${extra_flags[@]+"${extra_flags[@]}"} -cp /bench W4Compression >/dev/null
           wait_for_ready "${cname}" 30 || true
           sleep 2
           collect_proc_and_nmt "${cname}" "${prefix}"
